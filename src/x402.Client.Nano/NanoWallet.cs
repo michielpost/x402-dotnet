@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using x402.Core;
 using x402.Core.Enums;
 using x402.Core.Models.v2;
 
@@ -15,6 +16,9 @@ namespace x402.Client.Nano
     public class NanoWallet : BaseWallet
     {
         private const string Alphabet = "13456789abcdefghijkmnopqrstuwxyz";
+
+        // 1 XNO = 10^30 raw.
+        private const int XnoDecimals = 30;
 
         private readonly INanoSender sender;
         private readonly object allowanceLock = new();
@@ -168,7 +172,11 @@ namespace x402.Client.Nano
                 if (Allowance == null
                     || amount > Allowance.MaxPerRequestAllowanceRaw
                     || amount > Allowance.TotalAllowanceRaw)
-                    throw new InvalidOperationException($"Paying {amount} raw exceeds the wallet's Nano allowance.");
+                {
+                    var rawAmount = amount.ToString(CultureInfo.InvariantCulture);
+                    var displayAmount = PaymentAmountFormatter.Format(rawAmount, XnoDecimals);
+                    throw new InvalidOperationException($"Paying {displayAmount ?? rawAmount} XNO ({rawAmount} raw) exceeds the wallet's Nano allowance.");
+                }
 
                 Allowance.TotalAllowanceRaw -= amount;
             }

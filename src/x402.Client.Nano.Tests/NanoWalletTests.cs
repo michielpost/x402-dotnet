@@ -238,7 +238,8 @@ public class NanoWalletTests
 
         Assert.That(wallet.Allowance!.TotalAllowanceRaw, Is.EqualTo(BigInteger.Zero));
         Assert.That(await wallet.SelectPaymentAsync(Offer(NanoRequirement())), Is.Null);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => wallet.CreateHeaderAsync(NanoRequirement()));
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => wallet.CreateHeaderAsync(NanoRequirement()));
+        Assert.That(exception!.Message, Does.Contain("0.001 XNO"));
         Assert.That(sender.Sends, Has.Count.EqualTo(3));
     }
 

@@ -1,5 +1,6 @@
 ﻿using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
+using System.Globalization;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
@@ -395,14 +396,14 @@ public class X402HandlerV2
 
         // Upto / batch-settlement: settle only what was actually used.
         var authorizedMax = payload.Payload.Authorization.Value;
+        var assetInfo = assetInfoProvider.GetAssetInfo(selected.Asset);
         BigInteger amount;
         var overrides = context.GetSettlementOverrides();
         if (overrides != null)
         {
-            var assetInfo = assetInfoProvider.GetAssetInfo(selected.Asset);
             amount = SettlementAmountResolver.Resolve(overrides.Amount, authorizedMax, assetInfo?.Decimals);
-            logger.LogInformation("Resolved settlement override \"{Override}\" to {Amount} (authorized max {Max}) for path {Path}",
-                overrides.Amount, amount, authorizedMax, processingResult.FullUrl);
+            logger.LogInformation("Resolved settlement override \"{Override}\" to {Amount}{DisplayAmount} (authorized max {Max}) for path {Path}",
+                overrides.Amount, amount, FormatDisplayAmount(amount, assetInfo), authorizedMax, processingResult.FullUrl);
         }
         else
         {
@@ -426,7 +427,7 @@ public class X402HandlerV2
         {
             // Record an off-chain voucher; the ChannelManager batches claims later.
             channelManager.RecordVoucher(payload, selected, amount);
-            logger.LogInformation("Recorded batch-settlement voucher of {Amount} for path {Path}", amount, processingResult.FullUrl);
+            logger.LogInformation("Recorded batch-settlement voucher of {Amount}{DisplayAmount} for path {Path}", amount, FormatDisplayAmount(amount, assetInfo), processingResult.FullUrl);
             return new SettlementResponse
             {
                 Success = true,
@@ -638,6 +639,21 @@ public class X402HandlerV2
                BigInteger.TryParse(pr.Amount, out var max) &&
                authorized > BigInteger.Zero &&
                authorized <= max;
+    }
+
+    /// <summary>
+    /// Returns " (0.05 USDC)" for logs, or an empty string when the asset is unknown or the
+    /// amount cannot be formatted, so the log still carries the raw atomic amount.
+    /// </summary>
+    private static string FormatDisplayAmount(BigInteger amount, AssetInfo? assetInfo)
+    {
+        if (assetInfo == null)
+        {
+            return string.Empty;
+        }
+
+        var formatted = PaymentAmountFormatter.Format(amount.ToString(CultureInfo.InvariantCulture), assetInfo.Decimals);
+        return formatted == null ? string.Empty : $" ({formatted} {assetInfo.Name})";
     }
 
     /// <summary>

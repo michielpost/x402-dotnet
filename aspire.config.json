@@ -1,0 +1,8 @@
+{
+  "appHost": {
+    "path": "src/x402-dotnet.AppHost/x402-dotnet.AppHost.csproj"
+  },
+  "sdk": {
+    "version": "17.0.0"
+  }
+}

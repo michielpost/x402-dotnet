@@ -13,6 +13,7 @@
 @using x402.Client.EVM
 @using x402.Client.Events
 @using x402.Client.v2
+@using x402.Core
 @using x402.Core.Interfaces
 @using x402.Core.Models.v2
 <div style="text-align:center; font-family:sans-serif;">
@@ -230,7 +231,13 @@
 		}
 		else
 		{
-			WriteResultLine($"Payment selected: {eventArgs.PaymentRequirements.Amount} {eventArgs.PaymentRequirements.Asset} on {eventArgs.PaymentRequirements.Network}");
+			var requirement = eventArgs.PaymentRequirements;
+			var assetInfo = AssetInfoProvider.GetAssetInfo(requirement.Asset);
+			var displayAmount = PaymentAmountFormatter.Format(requirement.Amount, assetInfo?.Decimals ?? 0);
+			var amountText = assetInfo != null && displayAmount != null
+				? $"{displayAmount} {assetInfo.Name} ({requirement.Amount} raw)"
+				: $"{requirement.Amount} raw";
+			WriteResultLine($"Payment selected: {amountText} of {requirement.Asset} on {requirement.Network}");
 		}
 	}
 
