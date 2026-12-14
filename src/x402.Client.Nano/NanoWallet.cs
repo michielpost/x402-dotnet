@@ -20,6 +20,9 @@ namespace x402.Client.Nano
         // 1 XNO = 10^30 raw.
         private const int XnoDecimals = 30;
 
+        private static readonly TimeSpan ValidAfterSkew = TimeSpan.FromMinutes(-1);
+        private static readonly TimeSpan DefaultValidity = TimeSpan.FromMinutes(15);
+
         private readonly INanoSender sender;
         private readonly object allowanceLock = new();
 
@@ -87,6 +90,14 @@ namespace x402.Client.Nano
             if (blockHash.Length != 64 || !blockHash.All(char.IsAsciiHexDigit))
                 throw new InvalidOperationException($"The Nano sender returned '{blockHash}', which is not a block hash.");
 
+            // The server refuses a payload without a validity window, so give the header one:
+            // from a minute ago (clock skew) until the requirement's timeout.
+            var now = DateTimeOffset.UtcNow;
+            var validAfter = now.Add(ValidAfterSkew).ToUnixTimeSeconds();
+            var validBefore = now.Add(requirement.MaxTimeoutSeconds > 0
+                ? TimeSpan.FromSeconds(requirement.MaxTimeoutSeconds)
+                : DefaultValidity).ToUnixTimeSeconds();
+
             return new PaymentPayloadHeader
             {
                 X402Version = 2,
@@ -98,7 +109,9 @@ namespace x402.Client.Nano
                     {
                         From = Account,
                         To = payTo,
-                        Value = amount.ToString(CultureInfo.InvariantCulture)
+                        Value = amount.ToString(CultureInfo.InvariantCulture),
+                        ValidAfter = validAfter.ToString(CultureInfo.InvariantCulture),
+                        ValidBefore = validBefore.ToString(CultureInfo.InvariantCulture)
                     }
                 }
             };

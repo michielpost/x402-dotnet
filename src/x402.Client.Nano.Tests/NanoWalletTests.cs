@@ -176,6 +176,25 @@ public class NanoWalletTests
     }
 
     [Test]
+    public async Task CreateHeader_SetsValidityWindow_ThatX402HandlerAccepts()
+    {
+        var requirement = NanoRequirement();
+        requirement.MaxTimeoutSeconds = 120;
+
+        var header = await Wallet(new FakeSender()).CreateHeaderAsync(requirement);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        // X402HandlerV2 refuses a payload whose validAfter/validBefore are not unix
+        // seconds around the current time, before it asks the facilitator.
+        var authorization = header.Payload.Authorization;
+        Assert.That(long.TryParse(authorization.ValidAfter, out var validAfter), Is.True, $"validAfter '{authorization.ValidAfter}'");
+        Assert.That(long.TryParse(authorization.ValidBefore, out var validBefore), Is.True, $"validBefore '{authorization.ValidBefore}'");
+        Assert.That(validAfter, Is.LessThanOrEqualTo(now));
+        Assert.That(validBefore, Is.GreaterThan(now));
+        Assert.That(validBefore, Is.LessThanOrEqualTo(now + requirement.MaxTimeoutSeconds));
+    }
+
+    [Test]
     public async Task CreateHeader_IsAcceptedAndSettledByNanoPaymentService()
     {
         var requirement = NanoRequirement();
