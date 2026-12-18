@@ -163,6 +163,21 @@ public class NanoNodeWalletSenderTests
     }
 
     [Test]
+    public async Task SendAsync_NodeRecoversThenNeverConfirmed_TimesOutWithoutInnerError()
+    {
+        var handler = new ScriptedHandler(
+            $$"""{"block":"{{BlockHash}}"}""",
+            BadGateway,
+            """{"confirmed":"false"}""");
+        var sender = Sender(handler);
+        sender.ConfirmationTimeout = TimeSpan.FromMilliseconds(50);
+
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => sender.SendAsync(PayTo, BigInteger.One, "attempt-1"));
+        Assert.That(ex!.Message, Does.Contain(BlockHash));
+        Assert.That(ex.InnerException, Is.Null);
+    }
+
+    [Test]
     public async Task SendAsync_NodeErrorOnSend_Throws()
     {
         var handler = new ScriptedHandler(BadGateway);

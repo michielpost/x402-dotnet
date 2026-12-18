@@ -79,6 +79,7 @@ namespace x402.Client.Nano
                     {
                         if (await IsConfirmedAsync(blockHash, timeout.Token).ConfigureAwait(false))
                             return blockHash;
+                        lastError = null;
                     }
                     catch (HttpRequestException ex)
                     {
