@@ -70,19 +70,29 @@ namespace x402.Client.Nano
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(ConfirmationTimeout);
+            HttpRequestException? lastError = null;
             try
             {
                 while (true)
                 {
-                    if (await IsConfirmedAsync(blockHash, timeout.Token).ConfigureAwait(false))
-                        return blockHash;
+                    try
+                    {
+                        if (await IsConfirmedAsync(blockHash, timeout.Token).ConfigureAwait(false))
+                            return blockHash;
+                    }
+                    catch (HttpRequestException ex)
+                    {
+                        // The block is already published: a node or proxy hiccup (502, reset)
+                        // must not lose its hash, so keep polling until the timeout.
+                        lastError = ex;
+                    }
 
                     await Task.Delay(PollInterval, timeout.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new TimeoutException($"Nano block {blockHash} was published but not confirmed within {ConfirmationTimeout}.");
+                throw new TimeoutException($"Nano block {blockHash} was published but not confirmed within {ConfirmationTimeout}.", lastError);
             }
         }
 

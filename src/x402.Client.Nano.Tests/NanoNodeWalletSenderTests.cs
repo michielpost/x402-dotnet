@@ -28,12 +28,18 @@ public class NanoNodeWalletSenderTests
             Requests.Add(JsonSerializer.Deserialize<Dictionary<string, string>>(body)!);
 
             var json = responses.Count > 1 ? responses.Dequeue() : responses.Peek();
+            if (json == BadGateway)
+                return new HttpResponseMessage(HttpStatusCode.BadGateway);
+
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json")
             };
         }
     }
+
+    // Scripted in place of a JSON answer: the node (or a proxy in front of it) answers 502.
+    private const string BadGateway = "HTTP 502";
 
     private static NanoNodeWalletSender Sender(ScriptedHandler handler) =>
         new(new HttpClient(handler), "http://127.0.0.1:7076", WalletId, Payer)
@@ -127,6 +133,42 @@ public class NanoNodeWalletSenderTests
         sender.ConfirmationTimeout = TimeSpan.FromMilliseconds(50);
 
         await Assert.ThrowsAsync<TimeoutException>(() => sender.SendAsync(PayTo, BigInteger.One, "attempt-1"));
+    }
+
+    [Test]
+    public async Task SendAsync_NodeErrorWhilePolling_KeepsPolling()
+    {
+        // The block is already published: one bad answer from the node must not lose its hash.
+        var handler = new ScriptedHandler(
+            $$"""{"block":"{{BlockHash}}"}""",
+            BadGateway,
+            """{"confirmed":"true"}""");
+
+        var hash = await Sender(handler).SendAsync(PayTo, BigInteger.One, "attempt-1");
+
+        Assert.That(hash, Is.EqualTo(BlockHash));
+        Assert.That(handler.Requests, Has.Count.EqualTo(3));
+    }
+
+    [Test]
+    public async Task SendAsync_NodeKeepsFailingWhilePolling_TimesOutWithHash()
+    {
+        var handler = new ScriptedHandler($$"""{"block":"{{BlockHash}}"}""", BadGateway);
+        var sender = Sender(handler);
+        sender.ConfirmationTimeout = TimeSpan.FromMilliseconds(50);
+
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => sender.SendAsync(PayTo, BigInteger.One, "attempt-1"));
+        Assert.That(ex!.Message, Does.Contain(BlockHash));
+        Assert.That(ex.InnerException, Is.InstanceOf<HttpRequestException>());
+    }
+
+    [Test]
+    public async Task SendAsync_NodeErrorOnSend_Throws()
+    {
+        var handler = new ScriptedHandler(BadGateway);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => Sender(handler).SendAsync(PayTo, BigInteger.One, "attempt-1"));
+        Assert.That(handler.Requests, Has.Count.EqualTo(1));
     }
 
     [Test]
