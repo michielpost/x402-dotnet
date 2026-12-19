@@ -47,7 +47,10 @@ public class NanoRpcClient : INanoRpcClient
 
             body = await response.Content.ReadAsStringAsync(cancellationToken);
         }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        // A timeout of the HttpClient is a node that did not answer; a cancellation by the
+        // caller is not, and propagates as OperationCanceledException.
+        catch (Exception e) when (e is HttpRequestException
+            || (e is TaskCanceledException && !cancellationToken.IsCancellationRequested))
         {
             throw new NanoRpcException($"Nano RPC {_endpoint} could not be reached", e);
         }

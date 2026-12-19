@@ -67,6 +67,40 @@ public class NanoRpcClientTests
         await Assert.ThrowsAsync<NanoRpcException>(() => client.GetBlockInfoAsync(NanoFixtures.BlockHash));
     }
 
+    // Answers only after the given delay, or when the request is cancelled.
+    private class SlowHandler(TimeSpan delay) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(delay, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(NanoFixtures.BlockInfoJson(), Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    [Test]
+    public async Task GetBlockInfo_CancelledByCaller_ThrowsOperationCanceled()
+    {
+        var client = new NanoRpcClient(new HttpClient(new SlowHandler(TimeSpan.FromSeconds(30))), Endpoint);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        var ex = await Assert.CatchAsync<Exception>(() => client.GetBlockInfoAsync(NanoFixtures.BlockHash, cts.Token));
+
+        Assert.That(ex, Is.InstanceOf<OperationCanceledException>());
+    }
+
+    [Test]
+    public async Task GetBlockInfo_HttpClientTimeout_ThrowsNanoRpcException()
+    {
+        // The node did not answer in time: that is a node error, not a cancellation.
+        var httpClient = new HttpClient(new SlowHandler(TimeSpan.FromSeconds(30))) { Timeout = TimeSpan.FromMilliseconds(50) };
+        var client = new NanoRpcClient(httpClient, Endpoint);
+
+        await Assert.ThrowsAsync<NanoRpcException>(() => client.GetBlockInfoAsync(NanoFixtures.BlockHash));
+    }
+
     [TestCase("not json")]
     [TestCase("[]")]
     public void ParseBlockInfo_UnusableAnswer_Throws(string body)
