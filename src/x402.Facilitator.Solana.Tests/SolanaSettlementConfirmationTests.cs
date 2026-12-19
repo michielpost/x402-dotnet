@@ -160,6 +160,49 @@ namespace x402.Facilitator.Solana.Tests
         }
 
         [Test]
+        public void Processed_status_after_blockhash_expiry_is_pending_with_the_signature()
+        {
+            var (payload, requirements, facilitator) = BuildPayment();
+            var rpc = Rpc(Ok(Signature));
+            rpc.SetupSequence(r => r.GetSignatureStatusesAsync(It.IsAny<List<string>>(), true))
+                .ReturnsAsync(Status(null))
+                .ReturnsAsync(Status(null))
+                .ReturnsAsync(Status(null))
+                .ReturnsAsync(Status(new SignatureStatusInfo { ConfirmationStatus = "processed" }));
+            rpc.Setup(r => r.IsBlockHashValidAsync(Blockhash, It.IsAny<Commitment>())).ReturnsAsync(Ok(new ResponseValue<bool> { Value = false }));
+
+            var response = Settle(rpc, payload, requirements, facilitator);
+
+            Assert.That(response.Success, Is.False);
+            Assert.That(response.ErrorReason, Is.EqualTo(FacilitatorErrorCodes.SettlementPending));
+            Assert.That(response.Transaction, Is.EqualTo(Signature));
+        }
+
+        [Test]
+        public void Status_read_failure_after_blockhash_expiry_is_pending_with_the_signature()
+        {
+            var (payload, requirements, facilitator) = BuildPayment();
+            var rpc = Rpc(Ok(Signature));
+            rpc.SetupSequence(r => r.GetSignatureStatusesAsync(It.IsAny<List<string>>(), true))
+                .ReturnsAsync(Status(null))
+                .ReturnsAsync(Status(null))
+                .ReturnsAsync(Status(null))
+                .ReturnsAsync(new RequestResult<ResponseValue<List<SignatureStatusInfo>>>
+                {
+                    WasHttpRequestSuccessful = true,
+                    WasRequestSuccessfullyHandled = false,
+                    Reason = "rpc unavailable"
+                });
+            rpc.Setup(r => r.IsBlockHashValidAsync(Blockhash, It.IsAny<Commitment>())).ReturnsAsync(Ok(new ResponseValue<bool> { Value = false }));
+
+            var response = Settle(rpc, payload, requirements, facilitator);
+
+            Assert.That(response.Success, Is.False);
+            Assert.That(response.ErrorReason, Is.EqualTo(FacilitatorErrorCodes.SettlementPending));
+            Assert.That(response.Transaction, Is.EqualTo(Signature));
+        }
+
+        [Test]
         public void Submit_rejected_by_the_node_reports_a_spec_code_not_the_raw_message()
         {
             var (payload, requirements, facilitator) = BuildPayment();

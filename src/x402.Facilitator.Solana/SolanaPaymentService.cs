@@ -176,9 +176,11 @@ public class SolanaPaymentService : IPaymentService
         }
 
         // 6. Not confirmed in time. If the blockhash has expired the transaction can no longer land:
-        // check the status once more, then report a terminal failure with no transaction. Otherwise
-        // (blockhash still valid, or its state unknown) the transaction may still land: report
-        // settlement_pending with the signature so the payer can reconcile instead of paying again.
+        // check the status once more. A definitive not-found is terminal with no transaction; a
+        // still-processed outcome or a failed status read proves nothing, so both stay pending with
+        // the signature. Otherwise (blockhash still valid, or its state unknown) the transaction may
+        // still land: report settlement_pending with the signature so the payer can reconcile
+        // instead of paying again.
         if (await IsBlockhashExpiredAsync(transaction.RecentBlockHash))
         {
             var last = await GetSignatureOutcomeAsync(signature);
@@ -186,7 +188,9 @@ public class SolanaPaymentService : IPaymentService
                 return Settled(payload, signature, payer);
             if (last == SignatureOutcome.Failed)
                 return NotSettled(payload, FacilitatorErrorCodes.InvalidTransactionState, signature, payer);
-            return NotSettled(payload, FacilitatorErrorCodes.InvalidTransactionState, "", payer);
+            if (last == SignatureOutcome.NotFound)
+                return NotSettled(payload, FacilitatorErrorCodes.InvalidTransactionState, "", payer);
+            return NotSettled(payload, FacilitatorErrorCodes.SettlementPending, signature, payer);
         }
 
         return NotSettled(payload, FacilitatorErrorCodes.SettlementPending, signature, payer);
@@ -197,7 +201,8 @@ public class SolanaPaymentService : IPaymentService
         NotFound,
         Pending,
         Confirmed,
-        Failed
+        Failed,
+        ReadFailed
     }
 
     private async Task<SignatureOutcome> GetSignatureOutcomeAsync(string signature)
@@ -205,7 +210,9 @@ public class SolanaPaymentService : IPaymentService
         try
         {
             var status = await _rpcClient.GetSignatureStatusesAsync(new List<string> { signature }, true);
-            var info = status.WasSuccessful ? status.Result?.Value?.FirstOrDefault() : null;
+            if (!status.WasSuccessful)
+                return SignatureOutcome.ReadFailed;
+            var info = status.Result?.Value?.FirstOrDefault();
             if (info == null)
                 return SignatureOutcome.NotFound;
             if (info.Error != null)
@@ -216,9 +223,10 @@ public class SolanaPaymentService : IPaymentService
         }
         catch (Exception e)
         {
-            // A failed status read says nothing about the transaction: keep polling.
+            // A failed status read says nothing about the transaction: callers keep polling, and the
+            // expiry check reports pending rather than a false terminal failure.
             Console.WriteLine($"Solana signature status read failed: {e.Message}");
-            return SignatureOutcome.NotFound;
+            return SignatureOutcome.ReadFailed;
         }
     }
 
