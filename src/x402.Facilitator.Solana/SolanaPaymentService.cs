@@ -22,6 +22,12 @@ public class SolanaPaymentService : IPaymentService
         _facilitatorSigner = facilitatorSigner;
     }
 
+    /// <summary>Maximum number of signature status polls after the transaction is submitted. Overridable for tests.</summary>
+    protected virtual int MaxStatusAttempts => 30;
+
+    /// <summary>Delay in milliseconds between signature status polls. Overridable for tests.</summary>
+    protected virtual int StatusPollDelayMs => 1000;
+
     private void VerifySchemesAndNetworks(PaymentPayloadHeader payload, PaymentRequirements requirements)
     {
         if (payload.Accepted.Scheme != PaymentScheme.Exact || requirements.Scheme != PaymentScheme.Exact)
@@ -131,35 +137,121 @@ public class SolanaPaymentService : IPaymentService
 
         var payer = verifyResponse.Payer;
 
-        // 4. Submit and confirm - serialize transaction back to bytes
+        // 4. Submit. The commitment passed here is the preflight commitment: the call returns once the
+        // node accepts the transaction, not once it is confirmed.
         var serializedTransaction = transaction.Serialize();
         var result = await _rpcClient.SendTransactionAsync(
             serializedTransaction,
             commitment: Commitment.Confirmed
         );
 
-        if (result.WasSuccessful && !string.IsNullOrEmpty(result.Result))
+        if (!result.WasSuccessful || string.IsNullOrEmpty(result.Result))
         {
-            return new SettlementResponse
-            {
-                Success = true,
-                ErrorReason = null,
-                Network = payload.Accepted.Network,
-                Transaction = result.Result,
-                Payer = payer
-            };
-        }
-        else
-        {
-            var errorReason = result.Reason ?? "transaction_failed_on_submit";
+            // Nothing was broadcast. Keep the node's message for the logs; report a spec code.
+            Console.WriteLine($"Solana submit failed: {result.Reason}");
             return new SettlementResponse
             {
                 Success = false,
-                ErrorReason = errorReason,
+                ErrorReason = result.WasHttpRequestSuccessful
+                    ? FacilitatorErrorCodes.InvalidTransactionState
+                    : FacilitatorErrorCodes.UnexpectedSettleError,
                 Network = payload.Accepted.Network,
-                Transaction = result.Result ?? "",
+                Transaction = "",
                 Payer = payer
             };
         }
+
+        // 5. Confirm: poll the signature status until it is confirmed, fails, or the poll runs out.
+        var signature = result.Result;
+        for (var attempt = 0; attempt < MaxStatusAttempts; attempt++)
+        {
+            if (attempt > 0)
+                await Task.Delay(StatusPollDelayMs);
+
+            var outcome = await GetSignatureOutcomeAsync(signature);
+            if (outcome == SignatureOutcome.Confirmed)
+                return Settled(payload, signature, payer);
+            if (outcome == SignatureOutcome.Failed)
+                return NotSettled(payload, FacilitatorErrorCodes.InvalidTransactionState, signature, payer);
+        }
+
+        // 6. Not confirmed in time. If the blockhash has expired the transaction can no longer land:
+        // check the status once more, then report a terminal failure with no transaction. Otherwise
+        // (blockhash still valid, or its state unknown) the transaction may still land: report
+        // settlement_pending with the signature so the payer can reconcile instead of paying again.
+        if (await IsBlockhashExpiredAsync(transaction.RecentBlockHash))
+        {
+            var last = await GetSignatureOutcomeAsync(signature);
+            if (last == SignatureOutcome.Confirmed)
+                return Settled(payload, signature, payer);
+            if (last == SignatureOutcome.Failed)
+                return NotSettled(payload, FacilitatorErrorCodes.InvalidTransactionState, signature, payer);
+            return NotSettled(payload, FacilitatorErrorCodes.InvalidTransactionState, "", payer);
+        }
+
+        return NotSettled(payload, FacilitatorErrorCodes.SettlementPending, signature, payer);
     }
+
+    private enum SignatureOutcome
+    {
+        NotFound,
+        Pending,
+        Confirmed,
+        Failed
+    }
+
+    private async Task<SignatureOutcome> GetSignatureOutcomeAsync(string signature)
+    {
+        try
+        {
+            var status = await _rpcClient.GetSignatureStatusesAsync(new List<string> { signature }, true);
+            var info = status.WasSuccessful ? status.Result?.Value?.FirstOrDefault() : null;
+            if (info == null)
+                return SignatureOutcome.NotFound;
+            if (info.Error != null)
+                return SignatureOutcome.Failed;
+            return info.ConfirmationStatus is "confirmed" or "finalized"
+                ? SignatureOutcome.Confirmed
+                : SignatureOutcome.Pending;
+        }
+        catch (Exception e)
+        {
+            // A failed status read says nothing about the transaction: keep polling.
+            Console.WriteLine($"Solana signature status read failed: {e.Message}");
+            return SignatureOutcome.NotFound;
+        }
+    }
+
+    private async Task<bool> IsBlockhashExpiredAsync(string blockhash)
+    {
+        try
+        {
+            var valid = await _rpcClient.IsBlockHashValidAsync(blockhash, Commitment.Confirmed);
+            return valid.WasSuccessful && valid.Result?.Value == false;
+        }
+        catch (Exception e)
+        {
+            // Unknown: treat as possibly still valid, so the answer is pending, never a false terminal failure.
+            Console.WriteLine($"Solana blockhash validity read failed: {e.Message}");
+            return false;
+        }
+    }
+
+    private static SettlementResponse Settled(PaymentPayloadHeader payload, string signature, string? payer) => new()
+    {
+        Success = true,
+        ErrorReason = null,
+        Network = payload.Accepted.Network,
+        Transaction = signature,
+        Payer = payer
+    };
+
+    private static SettlementResponse NotSettled(PaymentPayloadHeader payload, string errorReason, string transaction, string? payer) => new()
+    {
+        Success = false,
+        ErrorReason = errorReason,
+        Network = payload.Accepted.Network,
+        Transaction = transaction,
+        Payer = payer
+    };
 }
