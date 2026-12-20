@@ -151,6 +151,47 @@ public class NanoNodeWalletSenderTests
     }
 
     [Test]
+    public async Task SendAsync_NonJsonAnswerWhilePolling_KeepsPolling()
+    {
+        // A proxy in front of the node can answer 200 with an HTML page.
+        var handler = new ScriptedHandler(
+            $$"""{"block":"{{BlockHash}}"}""",
+            "<html>upstream restarting</html>",
+            """{"confirmed":"true"}""");
+
+        var hash = await Sender(handler).SendAsync(PayTo, BigInteger.One, "attempt-1");
+
+        Assert.That(hash, Is.EqualTo(BlockHash));
+        Assert.That(handler.Requests, Has.Count.EqualTo(3));
+    }
+
+    [Test]
+    public async Task SendAsync_RpcErrorWhilePolling_KeepsPolling()
+    {
+        var handler = new ScriptedHandler(
+            $$"""{"block":"{{BlockHash}}"}""",
+            """{"error":"Internal server error in RPC"}""",
+            """{"confirmed":"true"}""");
+
+        var hash = await Sender(handler).SendAsync(PayTo, BigInteger.One, "attempt-1");
+
+        Assert.That(hash, Is.EqualTo(BlockHash));
+        Assert.That(handler.Requests, Has.Count.EqualTo(3));
+    }
+
+    [Test]
+    public async Task SendAsync_NonJsonAnswersUntilTimeout_TimesOutWithHash()
+    {
+        var handler = new ScriptedHandler($$"""{"block":"{{BlockHash}}"}""", "<html>upstream restarting</html>");
+        var sender = Sender(handler);
+        sender.ConfirmationTimeout = TimeSpan.FromMilliseconds(50);
+
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => sender.SendAsync(PayTo, BigInteger.One, "attempt-1"));
+        Assert.That(ex!.Message, Does.Contain(BlockHash));
+        Assert.That(ex.InnerException, Is.InstanceOf<JsonException>());
+    }
+
+    [Test]
     public async Task SendAsync_NodeKeepsFailingWhilePolling_TimesOutWithHash()
     {
         var handler = new ScriptedHandler($$"""{"block":"{{BlockHash}}"}""", BadGateway);
