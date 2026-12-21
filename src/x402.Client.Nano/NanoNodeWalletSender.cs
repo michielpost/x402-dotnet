@@ -70,7 +70,7 @@ namespace x402.Client.Nano
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(ConfirmationTimeout);
-            HttpRequestException? lastError = null;
+            Exception? lastError = null;
             try
             {
                 while (true)
@@ -81,10 +81,11 @@ namespace x402.Client.Nano
                             return blockHash;
                         lastError = null;
                     }
-                    catch (HttpRequestException ex)
+                    catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException)
                     {
-                        // The block is already published: a node or proxy hiccup (502, reset)
-                        // must not lose its hash, so keep polling until the timeout.
+                        // The block is already published: a node or proxy hiccup (502, reset,
+                        // a body that is not JSON, an RPC error) must not lose its hash, so keep
+                        // polling until the timeout.
                         lastError = ex;
                     }
 
